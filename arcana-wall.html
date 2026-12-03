@@ -153,6 +153,25 @@
 
   video#cam{ position:absolute; width:1px; height:1px; opacity:0; pointer-events:none; }
 
+  /* ---------- ROTATE GATE (phones play in landscape) ---------- */
+  #rotateGate{
+    display:none;
+    position:fixed; inset:0; z-index:60;
+    flex-direction:column; align-items:center; justify-content:center; gap:20px;
+    background:radial-gradient(120% 120% at 50% 18%, #2a1650 0%, #170b31 55%, #0b0518 100%);
+    color:#fff; text-align:center; padding:24px;
+  }
+  /* shown only on a phone-like screen held in portrait: the .on class
+     is set by the JS gate check, and this media query is the CSS half
+     of the same conditions (portrait + phone-width + touch) */
+  @media (orientation:portrait) and (max-width:920px) and (pointer:coarse){
+    #rotateGate.on{ display:flex; }
+  }
+  .rg-phone{ animation:rgTip 2.4s ease-in-out infinite alternate; }
+  @keyframes rgTip{ 0%,22%{ transform:rotate(0deg); } 58%,100%{ transform:rotate(90deg); } }
+  .rg-title{ font-size:27px; font-weight:800; letter-spacing:-.01em; }
+  .rg-sub{ font-size:15px; font-weight:600; color:#cdbcf5; }
+
   @media(max-width:640px){
     .hud{ padding:10px 10px; }
     .pill{ font-size:12px; padding:6px 10px; }
@@ -214,6 +233,18 @@
   </div>
 </div>
 
+<div id="rotateGate" role="alert">
+  <div class="rg-phone" aria-hidden="true">
+    <svg viewBox="0 0 48 84" width="54" height="94" focusable="false">
+      <rect x="3" y="3" width="42" height="78" rx="9" fill="none" stroke="#cdbcf5" stroke-width="3"/>
+      <line x1="18" y1="11" x2="30" y2="11" stroke="#cdbcf5" stroke-width="3" stroke-linecap="round"/>
+      <circle cx="24" cy="72" r="2.6" fill="#cdbcf5"/>
+    </svg>
+  </div>
+  <div class="rg-title">Rotate your phone</div>
+  <div class="rg-sub">Arcana Wall plays in landscape.</div>
+</div>
+
 <div class="sheet-backdrop" id="helpSheet" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
   <div class="sheet">
     <h2 id="helpTitle">How Arcana Wall works</h2>
@@ -221,6 +252,7 @@
 
     <h3>Move &amp; hit</h3>
     <ul>
+      <li><b>On a phone:</b> play in <b>landscape</b> — hold your phone sideways. In portrait the game pauses and asks you to rotate.</li>
       <li>Stand a few feet back so your whole body fits the frame. Your avatar mirrors you.</li>
       <li>Swing into a shape to bat it. Shapes bounce off each other, the screen edges, and you.</li>
       <li>Hit a shape <b>hard</b> and it bursts into confetti — and a fresh shape drops in to replace it.</li>
@@ -6281,13 +6313,50 @@ function startCamera(btn){
   }
 }
 
+/* ---------------- orientation gate (phones play in landscape) ----------------
+   On a phone-like device held in portrait, the rotate overlay covers
+   the wall and orientGate freezes the game clock (see frame): updates
+   stop and every timestamped timer waits until the phone is rotated
+   into landscape — nothing spawns, advances, or expires meanwhile.
+   Phone-like = portrait + a coarse (touch) primary pointer + the
+   smaller window dimension in phone range (<= 640px), so a portrait
+   desktop window or a portrait tablet is never gated. The CSS half of
+   the same conditions lives in the #rotateGate media query. */
+var orientGate = false;
+var rotateGateEl = document.getElementById('rotateGate');
+var orientMq = window.matchMedia('(orientation: portrait) and (max-width: 920px) and (pointer: coarse)');
+function evalOrientGate(){
+  var phoneSized = Math.min(window.innerWidth, window.innerHeight) <= 640;
+  orientGate = !!(orientMq.matches && phoneSized && window.innerHeight > window.innerWidth);
+  rotateGateEl.classList.toggle('on', orientGate);
+}
+window.addEventListener('resize', evalOrientGate);
+window.addEventListener('orientationchange', evalOrientGate);
+if (orientMq.addEventListener) orientMq.addEventListener('change', evalOrientGate);
+evalOrientGate();
+
 /* ---------------- main loop ---------------- */
+var orientFrozenAt = 0;   // game-clock value held while the rotate gate is up
+var orientShift = 0;      // total real ms the game clock has been shifted by gate pauses
+var orientWasUp = false;
 function frame(now){
   var dt = Math.min(0.05, (now - lastTime) / 1000 || 0.016);
   lastTime = now;
 
+  // ORIENTATION GATE: while the gate is up, gnow holds at the value it
+  // had when the gate appeared and the update calls below are skipped,
+  // so the whole game waits out the rotation; on the way back, the
+  // clock shift absorbs the paused span and play resumes seamlessly.
+  // Draws keep running with gnow/gdt, so the frozen scene stays up.
+  if (orientGate && !orientWasUp) orientFrozenAt = now - orientShift;
+  if (!orientGate && orientWasUp) orientShift = now - orientFrozenAt;
+  orientWasUp = orientGate;
+  var gnow = orientGate ? orientFrozenAt : now - orientShift;
+  var gdt = orientGate ? 0 : dt;
+
   // avatar source: the camera pose, or nothing — there is no
-  // practice figure in Arcana Wall
+  // practice figure in Arcana Wall (freshness stays on real time:
+  // the camera never pauses)
   prevAvatar = avatar;
   if (tracking !== 'off' && poseLandmarks && now - poseSeenAt < 2500) avatar = poseAvatar();
   else avatar = null;
@@ -6295,25 +6364,26 @@ function frame(now){
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
 
   if (theme === 'magic'){
-    updateMagic(now, dt);
-    drawMgBgFlash(now);   // sphere-slam background wash — behind the whole Magic scene
-    drawMagic(now);
-    drawParticles(dt);
-    if (now < mgShadowUntil) drawMgSmokeBody(now);        // shadow form: wispy smoke body — no stick figure
-    else if (mgForm === 'red') drawMgGlassBody(now);      // purple fire: smooth flowing purple fluid body — no stick figure
-    else if (mgForm === 'white') drawMgLightBody(now);    // white fire: glowing golden light body — no stick figure
-    else if (mgForm === 'vine'){ if (now - mgVineEnteredAt < MG_VINE_ENTER_MS) drawAvatar(avatar); drawMgVineBody(now); }   // vine mode: body engulfed in vines — during entry the wrap climbs over the plain avatar, then replaces it
-    else if (now < mgShadowPrimedUntil){ drawAvatar(avatar); drawMgSmokeBody(now, mgPrimeIntensity(now)); }   // shadow PRIMED: normal body, softly smoking
+    if (!orientGate) updateMagic(gnow, gdt);
+    drawMgBgFlash(gnow);   // sphere-slam background wash — behind the whole Magic scene
+    drawMagic(gnow);
+    drawParticles(gdt);
+    if (gnow < mgShadowUntil) drawMgSmokeBody(gnow);        // shadow form: wispy smoke body — no stick figure
+    else if (mgForm === 'red') drawMgGlassBody(gnow);      // purple fire: smooth flowing purple fluid body — no stick figure
+    else if (mgForm === 'white') drawMgLightBody(gnow);    // white fire: glowing golden light body — no stick figure
+    else if (mgForm === 'vine'){ if (gnow - mgVineEnteredAt < MG_VINE_ENTER_MS) drawAvatar(avatar); drawMgVineBody(gnow); }   // vine mode: body engulfed in vines — during entry the wrap climbs over the plain avatar, then replaces it
+    else if (gnow < mgShadowPrimedUntil){ drawAvatar(avatar); drawMgSmokeBody(gnow, mgPrimeIntensity(gnow)); }   // shadow PRIMED: normal body, softly smoking
     else drawAvatar(avatar);
-    drawMagicHands(now);
-    drawMgFlash(now);
+    drawMagicHands(gnow);
+    drawMgFlash(gnow);
   } else {
     // DRAW MODE: the hand-to-head 2s entry runs every frame; while
     // drawing, the drawing hand owns the wall — beam and two-hand
     // grab stand down until the shape is made or the drawing drops
     var wasDrawing = drawMode.active;
-    if (drawMode.active) updateDrawMode(now);
-    else if (!updateScreenClear(now)) updateDrawEntry(now);   // both hands at the head = screen clear, and it outranks draw entry
+    if (!orientGate){
+    if (drawMode.active) updateDrawMode(gnow);
+    else if (!updateScreenClear(gnow)) updateDrawEntry(gnow);   // both hands at the head = screen clear, and it outranks draw entry
     // DRAW MODE PRIORITY — the frame-loop half of the fix. The state
     // is captured BEFORE updateDrawMode runs: if this frame started
     // in draw mode, the beam and the two-hand grab stay inert for
@@ -6331,22 +6401,23 @@ function frame(now){
       beam.charging = 0; beam.steadySince = 0; beam.lastAngle = null;
       if (twoGrab) releaseTwoGrab();
     } else {
-      updateTwoHandGrab(now);
-      if (!twoGrab){ updateBeam(now, dt); applyBeam(now, dt); }   // the two-hand grab owns the wall while it holds
+      updateTwoHandGrab(gnow);
+      if (!twoGrab){ updateBeam(gnow, gdt); applyBeam(gnow, gdt); }   // the two-hand grab owns the wall while it holds
     }
-    updateSpikeball(now, dt);   // spikeball hover / expiry / hand-strike break — not a shape, so it lives outside stepShapes
-    stepShapes(now, dt);
-    drawBeam(now);
+    updateSpikeball(gnow, gdt);   // spikeball hover / expiry / hand-strike break — not a shape, so it lives outside stepShapes
+    stepShapes(gnow, gdt);
+    }
+    drawBeam(gnow);
     for (var i = 0; i < shapes.length; i++) drawShape(shapes[i]);
-    drawParticles(dt);
+    drawParticles(gdt);
     drawAvatar(avatar);
-    drawSpikeballFx(now);
-    drawMistFx(now, dt);
+    drawSpikeballFx(gnow);
+    drawMistFx(gnow, gdt);
     // charge ring drawn above avatar hand
-    drawBeamChargeOnly(now);
-    drawDrawFx(now);
-    drawScreenClearFx(now);
-    drawTwoGrabFx(now);
+    drawBeamChargeOnly(gnow);
+    drawDrawFx(gnow);
+    drawScreenClearFx(gnow);
+    drawTwoGrabFx(gnow);
   }
   requestAnimationFrame(frame);
 }
